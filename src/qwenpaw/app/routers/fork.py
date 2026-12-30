@@ -16,7 +16,14 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from ...config.config import load_agent_config
+from ...services.project_directory import (
+    agent_project_dirs_from_config,
+    normalize_dir_entry,
+    normalize_dir_entry_list,
+    session_project_dirs_raw_from_meta,
+)
 from ...utils.io_utils import run_sync_io
+from ..channels.schema import DEFAULT_CHANNEL
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +39,11 @@ class ForkAgentRequest(BaseModel):
     parent_session_id: str
     user_id: Optional[str] = None
     channel: Optional[str] = None
+    # Primary project directory of the parent's running turn.
+    project_dir: Optional[str] = None
+    # Owner of the root chat, which can differ from a subagent parent's own.
+    root_user_id: Optional[str] = None
+    root_channel: Optional[str] = None
 
 
 class ForkAgentResponse(BaseModel):
@@ -50,15 +62,42 @@ def _enforce_localhost(request: Request) -> None:
         )
 
 
-def _get_project_dir(agent_id: str) -> Optional[Path]:
+async def _get_session_project_dirs(
+    workspace,
+    req: ForkAgentRequest,
+) -> Optional[list]:
+    """Read the directories bound to the parent chat, or None if unset.
+
+    A subagent's chat binds nothing itself, so its root chat decides.
+    """
+    find_chat = workspace.chat_manager.get_chat_by_identity
+    channel = req.channel or DEFAULT_CHANNEL
+    chat = await find_chat(req.parent_session_id, req.user_id or "", channel)
+    dirs = session_project_dirs_raw_from_meta(chat.meta) if chat else None
+    if dirs is None and chat and chat.root_session_id:
+        chat = await find_chat(
+            chat.root_session_id,
+            req.root_user_id or "",
+            req.root_channel or channel,
+        )
+        dirs = session_project_dirs_raw_from_meta(chat.meta) if chat else None
+    return dirs
+
+
+def _get_project_dir(
+    agent_id: str,
+    session_dirs: Optional[list] = None,
+    requested: Optional[str] = None,
+) -> Optional[Path]:
     """Resolve the project directory for fork operations.
 
-    Priority:
-    1. Agent project_dir
-    2. workspace_dir (fallback)
+    The chat's own directories replace the agent's defaults, and the
+    workspace is used when neither is set. *requested* must be one of
+    these directories, or a fork worktree of one (nested forks branch from
+    the main checkout). Without it the primary directory is used.
 
     Returns the directory as a Path if it is a git repository,
-    or None if no valid git repo is found (in-place fork).
+    or None for an in-place fork. Another repository is never substituted.
     """
     try:
         config = load_agent_config(agent_id)
@@ -68,10 +107,25 @@ def _get_project_dir(agent_id: str) -> Optional[Path]:
             detail=f"Agent '{agent_id}' not found: {exc}",
         ) from exc
 
-    if config.project_dir:
-        candidate = Path(config.project_dir).expanduser().resolve()
-    else:
-        candidate = Path(config.workspace_dir).expanduser().resolve()
+    bound = normalize_dir_entry_list(
+        agent_project_dirs_from_config(config)
+        if session_dirs is None
+        else session_dirs,
+    ) or normalize_dir_entry_list([config.workspace_dir])
+    wanted = normalize_dir_entry(requested)
+    if wanted is not None:
+        bound = [
+            entry
+            for entry in bound
+            if entry.key == wanted.key
+            or wanted.path.parent == (entry.path / _WORKTREE_BASE).resolve()
+        ]
+    if not bound:
+        logger.warning(
+            "Forking in place: the project directory is not bound to the chat",
+        )
+        return None
+    candidate = bound[0].path
 
     if not candidate.is_dir():
         return None
@@ -216,8 +270,13 @@ async def fork_agent(
     """
     _enforce_localhost(request)
 
-    project_dir = _get_project_dir(req.agent_id)
     workspace = await _get_workspace(request, req.agent_id)
+    project_dir = await run_sync_io(
+        _get_project_dir,
+        req.agent_id,
+        await _get_session_project_dirs(workspace, req),
+        req.project_dir,
+    )
     user_id = req.user_id or ""
     channel = req.channel or ""
 

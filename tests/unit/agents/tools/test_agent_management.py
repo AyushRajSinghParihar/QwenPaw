@@ -2318,6 +2318,64 @@ async def test_spawn_fork_foreground_omitted_timeout_waits_600(monkeypatch):
     assert "ERROR" not in response.content[0].text
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"task": "a", "fork": True},
+        {"task": "a", "fork": True, "background": True},
+        {"task": "", "batch": [{"task": "a", "fork": True}]},
+    ],
+    ids=["foreground", "background", "batch"],
+)
+async def test_spawn_fork_sends_project_of_running_turn(
+    monkeypatch,
+    arguments,
+):
+    from qwenpaw.app import agent_context
+    from qwenpaw.config import context
+
+    sent: list[dict] = []
+
+    async def fake_fork_api(**kwargs):
+        sent.append(kwargs)
+        return {"fork_session_id": "fork-s"}
+
+    async def fake_collect(*_args, **_kwargs):
+        return {"output": []}
+
+    _patch_spawn_runtime(monkeypatch)
+    monkeypatch.setattr(
+        agent_context,
+        "get_current_approval_route",
+        lambda: {"user_id": "owner", "channel": "dingtalk"},
+    )
+    monkeypatch.setattr(
+        context,
+        "get_current_project_dirs",
+        lambda: (
+            SimpleNamespace(path="/primary", label=None),
+            SimpleNamespace(path="/extra", label=None),
+        ),
+    )
+    monkeypatch.setattr(agent_management, "_call_fork_api", fake_fork_api)
+    monkeypatch.setattr(
+        agent_management,
+        "submit_agent_chat_task",
+        lambda *_args: {"task_id": "t"},
+    )
+    monkeypatch.setattr(
+        agent_management,
+        "collect_final_agent_chat_response_async",
+        fake_collect,
+    )
+    await agent_management.spawn_subagent(**arguments)
+
+    assert len(sent) == 1
+    assert sent[0]["project_dir"] == "/primary"
+    assert sent[0]["root_user_id"] == "owner"
+    assert sent[0]["root_channel"] == "dingtalk"
+
+
 @pytest.mark.parametrize("mark_fails", [False, True])
 async def test_spawn_fork_foreground_stops_subagent_when_cancelled(
     monkeypatch,

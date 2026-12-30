@@ -343,9 +343,9 @@ def _resolve_turn_project_dirs(
         # Forked subagents must resolve relative file/shell paths against
         # the worktree they were assigned, and must not be able to escape
         # it. Validate before handing it to the resolver, which trusts it.
-        # Allowed roots: every bound project dir (agent default and the
-        # session list alike) plus the workspace — a fork may target any
-        # repository the user attached to this agent/chat.
+        # Allowed roots: every bound project dir (agent default, session
+        # list and the parent's list alike) plus the workspace — a fork may
+        # target any repository the user attached to this agent/chat.
         from ...agents.fork_project import resolve_allowed_fork_project_dir
 
         allowed_dirs: list[str] = []
@@ -355,6 +355,8 @@ def _resolve_turn_project_dirs(
             else ([agent_project_dir] if agent_project_dir else []),
         )
         allowed_dirs.extend(_entry_path_strings(session_project_dirs))
+        inherited_dirs = _inherited_project_dirs(request_context)
+        allowed_dirs.extend(_entry_path_strings(inherited_dirs))
         fork_dir = resolve_allowed_fork_project_dir(
             request_context.get("fork_project_dir"),
             workspace_dir=workspace_dir,
@@ -362,7 +364,6 @@ def _resolve_turn_project_dirs(
         )
         request_override = _trusted_request_project_dir(request_context)
         if session_project_dirs is None:
-            inherited_dirs = _inherited_project_dirs(request_context)
             if inherited_dirs is not None:
                 session_project_dirs = inherited_dirs
                 inherited = True

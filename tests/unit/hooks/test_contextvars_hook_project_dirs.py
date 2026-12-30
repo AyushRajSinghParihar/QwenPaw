@@ -255,3 +255,33 @@ def test_resolve_turn_inherits_agent_default_directory_list(tmp_path):
     assert resolved.primary_path == primary
     assert [entry.path for entry in resolved.dirs] == [primary, extra]
     assert resolved.source == "agent"
+
+
+# ---------------------------------------------------------------------------
+# _resolve_turn_project_dirs
+# ---------------------------------------------------------------------------
+
+
+class TestResolveForkedTurn:
+    def test_worktree_of_inherited_project_is_accepted(self, tmp_path):
+        """A child's own chat binds nothing, the parent's list counts."""
+        project = tmp_path / "project"
+        worktree = project / ".qwenpaw" / "worktrees" / "a"
+        worktree.mkdir(parents=True)
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+
+        resolved = cvh._resolve_turn_project_dirs(
+            workspace_dir=workspace,
+            agent_project_dir=None,
+            session_project_dirs=None,
+            request_context={
+                "fork_project_dir": str(worktree),
+                "inherited_project_dirs": [{"path": str(project)}],
+            },
+            mission_loop_dir=None,
+        )
+
+        assert resolved is not None
+        assert resolved.source == "fork"
+        assert resolved.primary_path == worktree.resolve()

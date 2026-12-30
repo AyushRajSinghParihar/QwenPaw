@@ -2175,6 +2175,9 @@ async def _call_fork_api(
     user_id: Optional[str] = None,
     channel: Optional[str] = None,
     base_url: Optional[str] = None,
+    project_dir: Optional[str] = None,
+    root_user_id: Optional[str] = None,
+    root_channel: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Call POST /api/fork/agent to prepare fork session + worktree."""
     url = f"{resolve_agent_api_endpoint(base_url)}/fork/agent"
@@ -2183,6 +2186,9 @@ async def _call_fork_api(
         "parent_session_id": parent_session_id,
         "user_id": user_id,
         "channel": channel,
+        "project_dir": project_dir,
+        "root_user_id": root_user_id,
+        "root_channel": root_channel,
     }
     try:
         async with async_api_client(
@@ -2208,20 +2214,27 @@ async def _spawn_forked_subagent(
     """Fork path: call /api/fork/agent then dispatch subagent."""
     # pylint: disable=too-many-branches,too-many-statements
     from ...app.agent_context import (
+        get_current_approval_route,
         get_current_session_id,
         get_current_user_id,
         get_current_channel,
     )
+    from ...config.context import get_current_project_dirs
 
     parent_session_id = get_current_session_id() or ""
     user_id = get_current_user_id() or ""
     channel = get_current_channel() or ""
+    root = get_current_approval_route() or {}
+    project_dirs = get_current_project_dirs()
 
     fork_result = await _call_fork_api(
         agent_id=current_agent_id,
         parent_session_id=parent_session_id,
         user_id=user_id,
         channel=channel,
+        project_dir=str(project_dirs[0].path) if project_dirs else None,
+        root_user_id=root.get("user_id"),
+        root_channel=root.get("channel"),
     )
     if not fork_result or "error" in fork_result:
         err = (fork_result or {}).get("error", "unknown error")
